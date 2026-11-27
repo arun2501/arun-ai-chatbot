@@ -25,10 +25,16 @@ class ArunAIChatStandalone {
         this.setupEventListeners();
         this.setupSpeechRecognition();
 
-        if (this.userInput) this.userInput.focus();
+        if (this.userInput && window.innerWidth > 640) {
+            this.userInput.focus();
+        }
     }
 
     setupEventListeners() {
+        this.userInput.addEventListener('focus', () => {
+            setTimeout(() => this.scrollToBottom(), 300);
+        });
+
         this.sendBtn.addEventListener('click', () => this.sendMessage());
 
         this.userInput.addEventListener('keydown', (e) => {
@@ -288,4 +294,8 @@ class ArunAIChatStandalone {
 
 document.addEventListener('DOMContentLoaded', () => {
     new ArunAIChatStandalone();
+    // Notify host portfolio iframe that chatbot UI has fully loaded
+    try {
+        window.parent.postMessage({ type: 'CHATBOT_READY' }, '*');
+    } catch (e) {}
 });

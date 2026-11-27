@@ -31,13 +31,18 @@ class ArunAIChat {
         this.setupEventListeners();
         this.setupSpeechRecognition();
 
-        // Auto focus input
-        if (this.userInput) {
+        // Auto focus input on desktop only (prevents unwanted mobile keyboard pop-up)
+        if (this.userInput && window.innerWidth > 640) {
             this.userInput.focus();
         }
     }
 
     setupEventListeners() {
+        // Scroll messages cleanly when user taps input on mobile
+        this.userInput.addEventListener('focus', () => {
+            setTimeout(() => this.scrollToBottom(), 300);
+        });
+
         // Send button click
         this.sendBtn.addEventListener('click', () => this.sendMessage());
 
@@ -315,8 +320,10 @@ class ArunAIChat {
 }
 
 // Initialize on DOM load
-
-// Initialize on DOM load
 document.addEventListener('DOMContentLoaded', () => {
     new ArunAIChat();
+    // Notify host portfolio iframe that chatbot UI has fully loaded
+    try {
+        window.parent.postMessage({ type: 'CHATBOT_READY' }, '*');
+    } catch (e) {}
 });
