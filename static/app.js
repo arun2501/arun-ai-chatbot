@@ -194,11 +194,20 @@ class ArunAIChat {
         this.setupSpeechRecognition();
         this.restoreHistory();
 
+        // Dismiss the initial clean loader overlay once chat is ready
+        const appLoader = document.getElementById('appLoader');
+        if (appLoader) {
+            appLoader.classList.add('hidden');
+            setTimeout(() => {
+                try { appLoader.remove(); } catch (e) {}
+            }, 350);
+        }
+
         // Auto focus input on desktop only (prevents unwanted mobile keyboard pop-up)
         if (this.userInput && window.innerWidth > 640) {
             this.userInput.focus();
         }
-        // Ensure window never scrolls inside iframe (locks header at top)
+        // Ensure window never scrolls inside iframe (header is locked at top)
         window.scrollTo(0, 0);
         window.addEventListener('scroll', () => {
             if (window.scrollY !== 0 || window.scrollX !== 0) {
@@ -208,13 +217,17 @@ class ArunAIChat {
     }
 
     setupEventListeners() {
-        // Prevent outer window from scrolling on mobile when tapping input
-        this.userInput.addEventListener('focus', () => {
-            window.scrollTo(0, 0);
-            setTimeout(() => {
-                window.scrollTo(0, 0);
+        // Handle mobile virtual keyboard adjustments
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', () => {
                 this.scrollToBottom();
-            }, 150);
+            });
+        }
+
+        this.userInput.addEventListener('focus', () => {
+            setTimeout(() => {
+                this.scrollToBottom();
+            }, 120);
         });
 
         // Send button click

@@ -245,6 +245,47 @@ body {
     to { opacity: 1; transform: translateY(0); }
 }
 
+/* App Loader Overlay (Clean initial Loading state) */
+.app-loader {
+    position: fixed;
+    inset: 0;
+    background: #ffffff;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    z-index: 999999;
+    transition: opacity 0.3s ease, visibility 0.3s ease;
+}
+
+.app-loader.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.loader-spinner {
+    width: 38px;
+    height: 38px;
+    border: 3.5px solid #e0f2fe;
+    border-top-color: #0284c7;
+    border-radius: 50%;
+    animation: loaderSpin 0.8s linear infinite;
+}
+
+@keyframes loaderSpin {
+    to { transform: rotate(360deg); }
+}
+
+.loader-text {
+    font-family: 'Poppins', sans-serif;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #0284c7;
+    letter-spacing: 0.3px;
+}
+
 /* Chat Messages */
 .chat-messages {
     flex: 1;
@@ -828,15 +869,16 @@ body {
         margin: 0 !important;
         width: 100% !important;
         height: 100% !important;
-        max-height: 100% !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
         overflow: hidden !important;
-        position: fixed !important;
-        inset: 0 !important;
+        position: relative !important;
     }
 
     .app-layout {
         height: 100% !important;
-        max-height: 100% !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
         width: 100% !important;
         max-width: 100% !important;
         padding: 0 !important;
@@ -845,6 +887,7 @@ body {
         display: flex !important;
         flex-direction: column !important;
         overflow: hidden !important;
+        position: relative !important;
     }
 
     .chat-container {
@@ -852,23 +895,42 @@ body {
         border: none !important;
         box-shadow: none !important;
         height: 100% !important;
-        max-height: 100% !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
         display: flex !important;
         flex-direction: column !important;
         overflow: hidden !important;
+        position: relative !important;
     }
 
-    /* Header Mobile 1-Row Compact Layout */
+    /* Alternative Fixed Header on Mobile - Locked permanently at top */
     .chat-header {
-        padding: 10px 52px 10px 14px;
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        position: sticky;
-        top: 0;
-        z-index: 100;
-        flex-shrink: 0;
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        width: 100% !important;
+        height: 52px !important;
+        min-height: 52px !important;
+        max-height: 52px !important;
+        padding: 8px 52px 8px 12px !important;
+        box-sizing: border-box !important;
+        flex-direction: row !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 8px !important;
+        z-index: 9999 !important;
+        background: linear-gradient(135deg, #e0f2fe 0%, #ebf8ff 50%, #f0f9ff 100%) !important;
+        border-bottom: 1.5px solid #bae6fd !important;
+        box-shadow: 0 2px 8px rgba(2, 132, 199, 0.12) !important;
+    }
+
+    .toast-bar {
+        position: fixed !important;
+        top: 52px !important;
+        left: 0 !important;
+        right: 0 !important;
+        z-index: 9998 !important;
     }
 
     .header-profile {
@@ -939,15 +1001,16 @@ body {
         font-weight: 500;
     }
 
-    /* Chat Messages Area */
+    /* Chat Messages Area - Offset 52px to start cleanly below the fixed header */
     .chat-messages {
-        flex: 1 1 auto;
-        min-height: 0;
-        overflow-y: auto;
-        -webkit-overflow-scrolling: touch;
-        overscroll-behavior: contain;
-        padding: 12px 10px;
-        gap: 12px;
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        margin-top: 52px !important;
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        overscroll-behavior: contain !important;
+        padding: 12px 10px !important;
+        gap: 12px !important;
     }
 
     .chat-messages::-webkit-scrollbar {
