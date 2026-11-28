@@ -35,12 +35,23 @@ class ArunAIChat {
         if (this.userInput && window.innerWidth > 640) {
             this.userInput.focus();
         }
+        // Ensure window never scrolls inside iframe (locks header at top)
+        window.scrollTo(0, 0);
+        window.addEventListener('scroll', () => {
+            if (window.scrollY !== 0 || window.scrollX !== 0) {
+                window.scrollTo(0, 0);
+            }
+        }, { passive: true });
     }
 
     setupEventListeners() {
-        // Scroll messages cleanly when user taps input on mobile
+        // Prevent outer window from scrolling on mobile when tapping input
         this.userInput.addEventListener('focus', () => {
-            setTimeout(() => this.scrollToBottom(), 300);
+            window.scrollTo(0, 0);
+            setTimeout(() => {
+                window.scrollTo(0, 0);
+                this.scrollToBottom();
+            }, 150);
         });
 
         // Send button click

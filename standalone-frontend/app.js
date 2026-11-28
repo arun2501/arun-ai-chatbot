@@ -1,9 +1,16 @@
 /**
- * standalone-frontend/app.js
- * Standalone Frontend controller for Arunkumar K R's Personal AI Chatbot.
+ * app.js
+ * Frontend controller for Arunkumar K R's Personal AI Chatbot.
+ * Features:
+ * - Markdown rendering via marked.js
+ * - Speech-to-Text (Voice input) via Web Speech API
+ * - Text-to-Speech (Read aloud) via browser synthesis
+ * - One-click Live Portfolio Sync (/api/sync)
+ * - Persistent local storage for optional Free API keys (Groq/Gemini)
+ * - Dynamic follow-up chips & quick prompt injection
  */
 
-class ArunAIChatStandalone {
+class ArunAIChat {
     constructor() {
         this.chatMessages = document.getElementById('chatMessages');
         this.welcomeHero = document.getElementById('welcomeHero');
@@ -14,7 +21,6 @@ class ArunAIChatStandalone {
         this.syncBtn = document.getElementById('syncBtn');
         this.toastNotification = document.getElementById('toastNotification');
 
-        this.backendUrl = localStorage.getItem('arun_backend_url') || (window.location.origin.includes('http') ? window.location.origin : 'http://127.0.0.1:5000');
         this.recognition = null;
         this.isRecording = false;
 
@@ -25,18 +31,33 @@ class ArunAIChatStandalone {
         this.setupEventListeners();
         this.setupSpeechRecognition();
 
+        // Auto focus input on desktop only (prevents unwanted mobile keyboard pop-up)
         if (this.userInput && window.innerWidth > 640) {
             this.userInput.focus();
         }
+        // Ensure window never scrolls inside iframe (locks header at top)
+        window.scrollTo(0, 0);
+        window.addEventListener('scroll', () => {
+            if (window.scrollY !== 0 || window.scrollX !== 0) {
+                window.scrollTo(0, 0);
+            }
+        }, { passive: true });
     }
 
     setupEventListeners() {
+        // Prevent outer window from scrolling on mobile when tapping input
         this.userInput.addEventListener('focus', () => {
-            setTimeout(() => this.scrollToBottom(), 300);
+            window.scrollTo(0, 0);
+            setTimeout(() => {
+                window.scrollTo(0, 0);
+                this.scrollToBottom();
+            }, 150);
         });
 
+        // Send button click
         this.sendBtn.addEventListener('click', () => this.sendMessage());
 
+        // Textarea keyboard listener (Enter sends, Shift+Enter adds newline)
         this.userInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
@@ -54,6 +75,7 @@ class ArunAIChatStandalone {
             }
         });
 
+        // Quick prompt chips in Welcome box
         document.querySelectorAll('.prompt-chip').forEach(chip => {
             chip.addEventListener('click', () => {
                 const prompt = chip.getAttribute('data-prompt');
@@ -64,6 +86,7 @@ class ArunAIChatStandalone {
             });
         });
 
+        // Live Portfolio Sync button
         if (this.syncBtn) {
             this.syncBtn.addEventListener('click', () => this.syncPortfolio());
         }
@@ -73,18 +96,24 @@ class ArunAIChatStandalone {
         const text = this.userInput.value.trim();
         if (!text) return;
 
-        if (this.welcomeHero) this.welcomeHero.style.display = 'none';
+        // Hide welcome hero on first message
+        if (this.welcomeHero) {
+            this.welcomeHero.style.display = 'none';
+        }
 
+        // Render user message bubble
         this.appendUserMessage(text);
         this.userInput.value = '';
         this.userInput.style.height = '';
 
+        // Show typing indicator
         this.showTyping(true);
         this.scrollToBottom();
 
-        const url = `${this.backendUrl.replace(/\/$/, '')}/predict`;
+        const scriptRoot = window.$SCRIPT_ROOT || '';
+        const predictUrl = `${scriptRoot}/predict`;
 
-        fetch(url, {
+        fetch(predictUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ message: text })
@@ -102,10 +131,10 @@ class ArunAIChatStandalone {
             console.error('Chat error:', err);
             this.showTyping(false);
             this.appendBotMessage({
-                answer: "Unable to connect to the backend server at `" + this.backendUrl + "`. Please ensure the Python backend (`python app.py`) is running, or set your deployed URL in Settings!",
-                engine: "Connection Error",
+                answer: "I experienced a brief connection error. However, you can reach Arun directly at **krarun2504@gmail.com** or **+91 8778588180**!",
+                engine: "Fallback",
                 sources: [],
-                suggested_chips: ["📞 Contact Arunkumar directly", "📄 Download CV"]
+                suggested_chips: ["📞 How to Contact Arunkumar", "📄 Download CV"]
             });
             this.scrollToBottom();
         });
@@ -114,9 +143,11 @@ class ArunAIChatStandalone {
     appendUserMessage(text) {
         const row = document.createElement('div');
         row.className = 'message-row user-row';
+
         const bubble = document.createElement('div');
         bubble.className = 'message-bubble';
         bubble.textContent = text;
+
         row.appendChild(bubble);
         this.chatMessages.appendChild(row);
     }
@@ -125,9 +156,10 @@ class ArunAIChatStandalone {
         const row = document.createElement('div');
         row.className = 'message-row bot-row';
 
+        // Bot mini avatar
         const avatar = document.createElement('img');
         avatar.className = 'bot-avatar-mini';
-        avatar.src = 'images/arun1.jpg';
+        avatar.src = '/static/images/arun1.jpg';
         avatar.alt = 'Arun AI';
         avatar.onerror = () => { avatar.src = 'https://ui-avatars.com/api/?name=Arun+Kumar&background=0082ca&color=fff'; };
 
@@ -139,6 +171,7 @@ class ArunAIChatStandalone {
         const bubble = document.createElement('div');
         bubble.className = 'message-bubble';
 
+        // Render Markdown safely
         let rawHtml = '';
         if (window.marked && typeof window.marked.parse === 'function') {
             rawHtml = window.marked.parse(data.answer || '');
@@ -147,6 +180,7 @@ class ArunAIChatStandalone {
         }
         bubble.innerHTML = rawHtml;
 
+        // Ensure all external links open in new tab
         bubble.querySelectorAll('a').forEach(a => {
             a.setAttribute('target', '_blank');
             a.setAttribute('rel', 'noopener noreferrer');
@@ -159,6 +193,7 @@ class ArunAIChatStandalone {
         const actions = document.createElement('div');
         actions.className = 'message-actions';
 
+        // Copy button
         const copyBtn = document.createElement('button');
         copyBtn.className = 'msg-action-btn';
         copyBtn.title = 'Copy Answer';
@@ -171,6 +206,7 @@ class ArunAIChatStandalone {
         });
         actions.appendChild(copyBtn);
 
+        // Text-to-Speech Read Aloud button
         if ('speechSynthesis' in window) {
             const ttsBtn = document.createElement('button');
             ttsBtn.className = 'msg-action-btn';
@@ -178,6 +214,7 @@ class ArunAIChatStandalone {
             ttsBtn.innerHTML = '<i class="bi bi-volume-up"></i>';
             ttsBtn.addEventListener('click', () => {
                 window.speechSynthesis.cancel();
+                // Strip markdown formatting for cleaner speech
                 const cleanSpeech = (data.answer || '').replace(/[\#\*\_\`\[\]\(\)]/g, ' ');
                 const utterance = new SpeechSynthesisUtterance(cleanSpeech);
                 utterance.rate = 1.0;
@@ -190,6 +227,7 @@ class ArunAIChatStandalone {
         bubble.appendChild(metaBar);
         contentCol.appendChild(bubble);
 
+        // Render suggested follow-up chips if present
         if (data.suggested_chips && data.suggested_chips.length > 0) {
             const chipsRow = document.createElement('div');
             chipsRow.className = 'followup-chips-row';
@@ -269,8 +307,8 @@ class ArunAIChatStandalone {
         const icon = this.syncBtn.querySelector('i');
         if (icon) icon.classList.add('spin');
 
-        const url = `${this.backendUrl.replace(/\/$/, '')}/api/sync`;
-        fetch(url, { method: 'POST' })
+        const scriptRoot = window.$SCRIPT_ROOT || '';
+        fetch(`${scriptRoot}/api/sync`, { method: 'POST' })
         .then(res => res.json())
         .then(data => {
             if (icon) icon.classList.remove('spin');
@@ -292,8 +330,9 @@ class ArunAIChatStandalone {
     }
 }
 
+// Initialize on DOM load
 document.addEventListener('DOMContentLoaded', () => {
-    new ArunAIChatStandalone();
+    new ArunAIChat();
     // Notify host portfolio iframe that chatbot UI has fully loaded
     try {
         window.parent.postMessage({ type: 'CHATBOT_READY' }, '*');

@@ -823,36 +823,39 @@ body {
    Comprehensive Mobile & Tablet Responsiveness
    ============================================================================== */
 @media (max-width: 640px) {
-    body {
-        padding: 0;
-        margin: 0;
-        width: 100vw;
-        height: 100dvh;
-        overflow: hidden;
+    html, body {
+        padding: 0 !important;
+        margin: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        max-height: 100% !important;
+        overflow: hidden !important;
+        position: fixed !important;
+        inset: 0 !important;
     }
 
     .app-layout {
-        height: 100dvh;
-        max-height: 100dvh;
-        width: 100%;
-        max-width: 100%;
-        padding: 0;
-        margin: 0;
-        border-radius: 0;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
+        height: 100% !important;
+        max-height: 100% !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        display: flex !important;
+        flex-direction: column !important;
+        overflow: hidden !important;
     }
 
     .chat-container {
-        border-radius: 0;
-        border: none;
-        box-shadow: none;
-        height: 100%;
-        max-height: 100%;
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
+        border-radius: 0 !important;
+        border: none !important;
+        box-shadow: none !important;
+        height: 100% !important;
+        max-height: 100% !important;
+        display: flex !important;
+        flex-direction: column !important;
+        overflow: hidden !important;
     }
 
     /* Header Mobile 1-Row Compact Layout */
