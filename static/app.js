@@ -538,7 +538,7 @@ class ArunAIChat {
         .then(res => res.json())
         .then(data => {
             if (icon) icon.classList.remove('spin');
-            this.showToast('✓ Successfully refreshed live info from krarun-portfolio.netlify.app!');
+            this.showToast('✓ Successfully refreshed live info');
         })
         .catch(err => {
             if (icon) icon.classList.remove('spin');
