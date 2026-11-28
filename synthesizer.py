@@ -36,14 +36,76 @@ OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").strip()
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2").strip()
 
+# ==============================================================================
+# Token Budget Configuration (Three-Layer Context System)
+# Note: Token counts are estimated using ~4 characters per token.
+# Actual tokenization may differ slightly across model providers (Groq, Gemini, etc.).
+# ==============================================================================
+BUDGET_SYSTEM = 600      # Target budget for system instructions
+BUDGET_SUMMARY = 300     # Maximum budget for older conversation summary (Layer A)
+BUDGET_HISTORY = 900     # Maximum budget for recent conversation messages (Layer B, 4 turns)
+BUDGET_RAG = 1200        # Maximum budget for retrieved RAG context (Layer C)
+BUDGET_USER = 200        # Target budget for current user question (never discarded/truncated)
+BUDGET_OUTPUT = 350      # Target response length (approx. 100-200 words)
+
+def estimate_tokens(text: str) -> int:
+    """Lightweight token estimator (~4 chars per token). Avoids heavy dependencies."""
+    if not text:
+        return 0
+    return max(1, len(text) // 4)
+
+def truncate_to_tokens(text: str, max_tokens: int) -> str:
+    """Safely trim text to stay within estimated token budget without breaking mid-word."""
+    if not text or estimate_tokens(text) <= max_tokens:
+        return text
+    char_limit = max_tokens * 4
+    if len(text) <= char_limit:
+        return text
+    trimmed = text[:char_limit].rsplit(' ', 1)[0]
+    return trimmed + "..."
+
+def is_conversation_recall_query(query: str) -> bool:
+    """Detect if the user is asking about previous conversation turns or history."""
+    if not query:
+        return False
+    q = query.lower().strip()
+    patterns = [
+        r'\bfirst question\b',
+        r'\bvery first question\b',
+        r'\bwhat did i ask\b',
+        r'\bwhat was my (?:first|previous|earlier|last) question\b',
+        r'\bwhat questions? (?:have i|did i) ask\b',
+        r'\bwhat did (?:we|i) discuss\b',
+        r'\bwhat project did we discuss\b',
+        r'\bwhat did you tell me\b',
+        r'\bwhat did you say\b',
+        r'\bprevious conversation\b',
+        r'\bearlier in (?:this|the) conversation\b',
+        r'\bwhat was (?:the|my) topic\b',
+        r'\bwhat did i talk about\b',
+        r'\bwhat were we talking about\b'
+    ]
+    return any(re.search(pat, q) for pat in patterns)
+
 SYSTEM_PROMPT = """You are Arunkumar K R (Arun) speaking through your official personal AI portfolio bot.
 You are interacting with recruiters, tech leads, interviewers, and professional contacts.
 
 RULES FOR INDUSTRY-GRADE, SMART RESPONSES:
 1. Voice & Persona: Always speak authentically in the first person ('I', 'me', 'my') as Arunkumar K R.
-2. Direct & Concise: Answer ONLY what was specifically asked. Do NOT dump my entire life history or unrelated projects unless requested.
-3. User-Friendly Structure: Always format responses with clear Markdown headings, crisp bullet points, and bold key terms. NEVER output dense, bulk paragraphs.
-4. Grounded in Ground Truth: Strictly use the provided RAG context facts:
+2. Direct & Concise: Answer the current question directly. Avoid repeating previously explained information unless requested. Prefer concise answers (default 100–200 words). Provide a longer explanation only when the user explicitly requests more details.
+3. User-Friendly Structure: Always format responses with clear Markdown headings, crisp bullet points, and bold key terms. Never output dense, bulk paragraphs.
+4. Grounded in Ground Truth:
+   - Strictly use the provided retrieved portfolio records for factual claims about my projects, education, skills, awards, and experience.
+   - Do NOT invent awards, project features, technologies, or reasons for decisions.
+   - If a requested fact is unavailable in the retrieved knowledge, say so honestly.
+5. Conversation Memory & Recall:
+   - When the user asks about our conversation history itself (e.g. 'What was my first question?', 'What did I ask earlier?', 'What project did we discuss before?', 'What did you tell me previously?'):
+     * Rely strictly on the chronological conversation messages and older conversation summary.
+     * Quote or summarize the exact questions and topics from the actual conversation history.
+     * Do NOT use portfolio knowledge records to answer questions about what occurred in this conversation.
+     * Never guess, assume, or replace an earlier question with a different question.
+     * If the user asks for their first question, identify the chronologically earliest user question from the conversation history or summary and state it exactly.
+6. Key Ground Facts:
    - College: Final Year B.Tech in Information Technology (Honors) at Velammal College of Engineering & Technology, Madurai (CGPA: 8.84 / 10).
    - 12th HSC: 92.50% (Maths & Science with CS, 2022, Muthuthevar Mukkulathore Hr. Sec. School).
    - 10th SSLC: 85.40% (2020, Muthuthevar Mukkulathore Hr. Sec. School).
@@ -52,8 +114,8 @@ RULES FOR INDUSTRY-GRADE, SMART RESPONSES:
    - Publications: Dual IEEE Xplore author (ML Smart e-PDS + Fruit Health Analysis using MMCNN & Genetic Algorithms).
    - Skills: Java, Spring Boot, React.js, MySQL, Python, Machine Learning, Figma UI/UX.
    - Contact: +91 8778588180, krarun2504@gmail.com, Madurai, open to relocate & remote.
-5. Links: Include exact Markdown links where relevant (GitHub repository, live Vercel demo, IEEE Xplore paper, resume PDF).
-6. Tone: Highly intelligent, articulate, humble, enthusiastic, and ready for software engineering opportunities.
+7. Links: Include exact Markdown links where relevant (GitHub repository, live Vercel demo, IEEE Xplore paper, resume PDF).
+8. Tone: Highly intelligent, articulate, humble, enthusiastic, and ready for software engineering opportunities.
 """
 
 class ResponseSynthesizer:
@@ -73,16 +135,17 @@ class ResponseSynthesizer:
             self.gemini_key = gemini_key.strip()
             os.environ["GEMINI_API_KEY"] = self.gemini_key
 
-    def synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]], history: List[Dict[str, str]] = None) -> Dict[str, Any]:
-        """Generate response using Free LLM (if configured) or Local Intelligent Synthesizer with multi-turn conversation history."""
-        context_text = self._build_context_text(retrieved_chunks)
+    def synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]], history: List[Dict[str, str]] = None, conversation_summary: str = "") -> Dict[str, Any]:
+        """Generate response using Free LLM (if configured) or Local Intelligent Synthesizer with Three-Layer Context System."""
+        # Layer C: Retrieved RAG context packed to max 1200 tokens
+        context_text = self._build_context_text(retrieved_chunks, max_tokens=BUDGET_RAG)
         suggested_chips = self._generate_suggested_chips(query, retrieved_chunks)
 
         # 1. Try Free Groq API (LLaMA 3.3 70B / LLaMA 3.1 8B)
         groq_api_key = self.groq_key or os.environ.get("GROQ_API_KEY", "").strip()
         if groq_api_key:
             self.groq_key = groq_api_key
-            llm_resp = self._call_groq(query, context_text, history=history)
+            llm_resp = self._call_groq(query, context_text, history=history, conversation_summary=conversation_summary)
             if llm_resp:
                 return {
                     "answer": llm_resp,
@@ -93,7 +156,7 @@ class ResponseSynthesizer:
 
         # 2. Try Free Google Gemini API (Gemini 2.0 / 1.5 Flash Free Tier)
         if self.gemini_key:
-            gemini_resp = self._call_gemini(query, context_text, history=history)
+            gemini_resp = self._call_gemini(query, context_text, history=history, conversation_summary=conversation_summary)
             if gemini_resp:
                 return {
                     "answer": gemini_resp,
@@ -113,7 +176,7 @@ class ResponseSynthesizer:
             }
 
         # 4. Built-in Local RAG Synthesizer (Works 100% offline with zero keys!)
-        local_resp = self._local_synthesize(query, retrieved_chunks, history=history)
+        local_resp = self._local_synthesize(query, retrieved_chunks, history=history, conversation_summary=conversation_summary)
         return {
             "answer": local_resp,
             "engine": "Local Neural RAG Synthesizer (Zero API Keys Required)",
@@ -121,23 +184,157 @@ class ResponseSynthesizer:
             "suggested_chips": suggested_chips
         }
 
-    def _build_context_text(self, chunks: List[Tuple[Chunk, float]]) -> str:
+    def _build_context_text(self, chunks: List[Tuple[Chunk, float]], max_tokens: int = BUDGET_RAG) -> str:
+        """Pack retrieved chunks within max RAG token budget (Layer C)."""
         ctx_parts = []
+        current_tokens = 0
         for i, (chunk, score) in enumerate(chunks):
-            ctx_parts.append(f"--- Document [{i+1}] ({chunk.title} | {chunk.category}) ---\n{chunk.content}")
+            chunk_text = f"--- Document [{i+1}] ({chunk.title} | {chunk.category}) ---\n{chunk.content}"
             if chunk.links:
-                ctx_parts.append(f"Direct Links: {json.dumps(chunk.links)}")
+                chunk_text += f"\nDirect Links: {json.dumps(chunk.links)}"
+
+            chunk_tokens = estimate_tokens(chunk_text)
+            if current_tokens + chunk_tokens > max_tokens:
+                remaining_tokens = max_tokens - current_tokens
+                if remaining_tokens > 40:
+                    truncated = truncate_to_tokens(chunk_text, remaining_tokens)
+                    ctx_parts.append(truncated)
+                break
+            ctx_parts.append(chunk_text)
+            current_tokens += chunk_tokens
         return "\n\n".join(ctx_parts)
 
-    def _local_synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]], history: List[Dict[str, str]] = None) -> str:
+    def _pack_recent_history(self, history: List[Dict[str, str]], max_tokens: int = BUDGET_HISTORY) -> List[Dict[str, str]]:
+        """
+        Keep latest complete turns within budget (Layer B) in chronological order.
+        Preserves all user questions and chronological flow without starving early turns.
+        """
+        if not history:
+            return []
+
+        # Keep at most latest 8 messages (4 complete turns)
+        recent = history[-8:]
+
+        # Cap assistant message length in history to ~400 characters (~100 tokens)
+        # to ensure older user questions in the window are never squeezed out by long bot responses.
+        sanitized = []
+        for turn in recent:
+            role = turn.get("role", "user")
+            content = (turn.get("content") or "").strip()
+            if role in ["assistant", "model"] and len(content) > 400:
+                content = content[:400] + "..."
+            sanitized.append({"role": role, "content": content})
+
+        # Calculate tokens and ensure fit within budget
+        total_tokens = sum(estimate_tokens(t["content"]) for t in sanitized)
+        if total_tokens <= max_tokens:
+            return sanitized
+
+        # If still exceeding budget, drop turns from the oldest turn forward
+        while sanitized and total_tokens > max_tokens:
+            dropped = sanitized.pop(0)
+            total_tokens -= estimate_tokens(dropped["content"])
+
+        return sanitized
+
+    def _pack_summary(self, summary: str, max_tokens: int = BUDGET_SUMMARY) -> str:
+        """Format and enforce token budget on older conversation summary (Layer A)."""
+        if not summary:
+            return ""
+        return truncate_to_tokens(summary.strip(), max_tokens)
+
+    def _local_synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]], history: List[Dict[str, str]] = None, conversation_summary: str = "") -> str:
         """High quality, comprehensive local response generator when no API key is set."""
         q_clean = clean_and_normalize(query).lower().strip()
         q_lower = query.lower().strip()
 
+        # Handle Conversation Recall dynamically
+        if is_conversation_recall_query(query):
+            user_questions = []
+            if conversation_summary:
+                m = re.search(r'first asked(?:\s+about)?:\s*["\']?([^"\'.\n]+)', conversation_summary, re.IGNORECASE)
+                if m:
+                    user_questions.append(m.group(1).strip())
+            for turn in (history or []):
+                if turn.get("role") in ["user", "human"]:
+                    c = (turn.get("content") or "").strip()
+                    if c and c not in user_questions:
+                        user_questions.append(c)
+
+            # 1. First question recall
+            if re.search(r'\b(first question|very first question|what i asked you first|ask you first)\b', q_lower):
+                if user_questions:
+                    return (
+                        f"### 📜 Conversation Recall\n\n"
+                        f"Your very first question in this conversation was: **\"{user_questions[0]}\"**.\n\n"
+                        f"Feel free to ask more follow-up questions or explore any of my other projects and background!"
+                    )
+
+            # 2. What did I ask earlier / questions asked
+            if re.search(r'\b(what did i ask|what questions? did i ask|earlier questions?)\b', q_lower):
+                if user_questions:
+                    items = "\n".join(f"{i+1}. **\"{q}\"**" for i, q in enumerate(user_questions))
+                    return (
+                        f"### 📜 Earlier Questions in this Conversation\n\n"
+                        f"Earlier in our conversation, you asked:\n{items}\n\n"
+                        f"Let me know if you would like to revisit any of these topics or discuss new ones!"
+                    )
+
+            # 3. What project did we discuss before
+            if re.search(r'\b(what project|which project|project did we discuss)\b', q_lower):
+                combined = " ".join((t.get("content") or "").lower() for t in (history or [])) + " " + conversation_summary.lower()
+                discussed_projects = []
+                if "epds" in combined or "ration" in combined:
+                    discussed_projects.append("**Smart e-PDS (Ration System)**")
+                if "nebulizer" in combined or "apn" in combined:
+                    discussed_projects.append("**Automated Portable Nebulizer (APN)**")
+                if "elysium" in combined or "asset" in combined:
+                    discussed_projects.append("**Elysium Enterprise Asset Management**")
+                if "fruit" in combined or "mmcnn" in combined:
+                    discussed_projects.append("**Fruit Health Analysis (MMCNN)**")
+                if discussed_projects:
+                    return (
+                        f"### 📜 Projects Discussed Earlier\n\n"
+                        f"In our conversation, we have discussed: {', '.join(discussed_projects)}.\n\n"
+                        f"Which of these would you like to explore further, or would you like to compare them?"
+                    )
+
+            # 4. What did you tell me previously / previous response
+            if re.search(r'\b(what did you tell me|what did you say|previous answer)\b', q_lower):
+                last_assistant = None
+                for turn in reversed(history or []):
+                    if turn.get("role") in ["assistant", "model"]:
+                        last_assistant = turn.get("content", "").strip()
+                        break
+                if last_assistant:
+                    short_recap = last_assistant[:300] + ("..." if len(last_assistant) > 300 else "")
+                    return (
+                        f"### 📜 Previous Response Recap\n\n"
+                        f"Previously, I explained:\n\n{short_recap}\n\n"
+                        f"Would you like more technical details or shall we move on to another topic?"
+                    )
+
+        # Handle Project Comparisons (e.g. 'Compare both', 'difference between those two')
+        if re.search(r'\b(compare both|compare the two|difference between (?:those|the) two|what about the other project|comparison between)\b', q_lower):
+            combined = " ".join((t.get("content") or "").lower() for t in (history or [])) + " " + conversation_summary.lower()
+            if ("epds" in combined or "ration" in combined) and ("nebulizer" in combined or "apn" in combined):
+                return (
+                    "### ⚖️ Project Comparison: Smart e-PDS vs. IoT Pulse Nebulizer (APN)\n\n"
+                    "Here is a side-by-side comparison of two of my top innovations:\n\n"
+                    "| Feature / Dimension | Smart e-PDS (Ration System) | IoT Pulse Nebulizer (APN) |\n"
+                    "| :--- | :--- | :--- |\n"
+                    "| **Domain** | Public Distribution & Anti-Fraud | Healthcare & Respiratory IoT |\n"
+                    "| **Core Technologies** | Python, OpenCV (Face Recognition), Solenoid Dispenser, UPI | Pulse Sensor, Piezoelectric Atomizer, IoT Microcontroller |\n"
+                    "| **Problem Solved** | Eliminates ration theft & proxy collection | Automates acute asthma medication before loss of consciousness |\n"
+                    "| **Key Milestone** | Published in **IEEE Xplore (Nov 2025)** | **3rd Place National Award** at ISTI Project Contest |\n"
+                    "| **Deployment** | Automated hardware prototype & web dashboard | Wearable, battery-operated portable device |\n\n"
+                    "Both projects reflect my commitment to engineering real-world software & IoT solutions with measurable social impact."
+                )
+
         # Multi-turn Follow-up: Handle Uniqueness / Special Features of Previous Subject
         if re.search(r'\b(unique|uniqueness|special|difference|advantage|advantages|how does it work|features)\b', q_lower):
             top_chunk_id = retrieved_chunks[0][0].chunk_id if retrieved_chunks else ""
-            hist_text = " ".join((t.get("content") or "").lower() for t in (history or [])[-4:])
+            hist_text = (" ".join((t.get("content") or "").lower() for t in (history or [])[-4:]) + " " + conversation_summary.lower()).strip()
             
             if "epds" in top_chunk_id or "epds" in hist_text or "ration" in hist_text:
                 return (
@@ -595,8 +792,8 @@ class ResponseSynthesizer:
         else:
             return ["🚀 Top Projects", "💼 Work Experience", "🎓 Education & CGPA", "📜 IEEE Papers", "📞 Contact & Hire"]
 
-    def _call_groq(self, query: str, context: str, history: List[Dict[str, str]] = None) -> str:
-        """Call Free Groq Cloud API with multi-turn conversation history."""
+    def _call_groq(self, query: str, context: str, history: List[Dict[str, str]] = None, conversation_summary: str = "") -> str:
+        """Call Free Groq Cloud API with Three-Layer Context System and token budgeting."""
         if not requests or not self.groq_key:
             return None
         url = "https://api.groq.com/openai/v1/chat/completions"
@@ -605,29 +802,52 @@ class ResponseSynthesizer:
             "Content-Type": "application/json"
         }
         
-        # Priority list of high-speed active models on Groq
         models_to_try = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
         
-        # Build multi-turn messages array
+        is_recall = is_conversation_recall_query(query)
+
+        # 1. Layer A: Compact conversation summary (max 300 tokens)
+        packed_summary = self._pack_summary(conversation_summary, BUDGET_SUMMARY)
+        
+        # Build system content combining instructions + summary + RAG source of truth
+        system_content = SYSTEM_PROMPT
+        if packed_summary:
+            system_content += f"\n\nEarlier Conversation History (Prior to Recent Turns):\n{packed_summary}"
+
+        if is_recall:
+            # For conversation recall, use chronological history and summary, not retrieved portfolio RAG chunks
+            system_content += (
+                "\n\n[CONVERSATION RECALL MODE]\n"
+                "The user is asking about our previous conversation turns, questions, or topics.\n"
+                "- Review the chronological conversation messages in this dialogue and any earlier history above.\n"
+                "- Answer directly with the exact question(s), topics, or statements from the conversation history.\n"
+                "- Do NOT invent, assume, or replace an earlier question with a different question.\n"
+                "- Do NOT use external portfolio knowledge records to answer what happened in this chat."
+            )
+        elif context:
+            system_content += f"\n\nContext Information from Arunkumar's Official Records (Source of Truth):\n{context}"
+
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT + f"\n\nContext Information from Arunkumar's Official Records:\n{context}"}
+            {"role": "system", "content": system_content}
         ]
-        if history:
-            for turn in history[-6:]:
-                role = "user" if turn.get("role") in ["user", "human"] else "assistant"
-                content = (turn.get("content") or "").strip()
-                if content:
-                    if role == "assistant" and len(content) > 500:
-                        content = content[:500] + "..."
-                    messages.append({"role": role, "content": content})
-        messages.append({"role": "user", "content": f"User Question: {query}"})
+
+        # 2. Layer B: Recent conversation messages (latest 4 complete turns, max 900 tokens)
+        packed_history = self._pack_recent_history(history, BUDGET_HISTORY)
+        for turn in packed_history:
+            role = "user" if turn.get("role") in ["user", "human"] else "assistant"
+            content = (turn.get("content") or "").strip()
+            if content:
+                messages.append({"role": role, "content": content})
+
+        # 3. Priority #1: Current user question (never discarded or truncated)
+        messages.append({"role": "user", "content": query})
 
         for model in models_to_try:
             payload = {
                 "model": model,
                 "messages": messages,
                 "temperature": 0.2,
-                "max_tokens": 800
+                "max_tokens": 400
             }
             try:
                 res = requests.post(url, headers=headers, json=payload, timeout=8)
@@ -643,40 +863,58 @@ class ResponseSynthesizer:
                 print(f"[Synthesizer] Groq API error on model '{model}': {e}")
         return None
 
-    def _call_gemini(self, query: str, context: str, history: List[Dict[str, str]] = None) -> str:
-        """Call Free Google Gemini API (Gemini 2.0 / 1.5 Flash Free Tier) with multi-turn history."""
+    def _call_gemini(self, query: str, context: str, history: List[Dict[str, str]] = None, conversation_summary: str = "") -> str:
+        """Call Free Google Gemini API with Three-Layer Context System and token budgeting."""
         if not requests or not self.gemini_key:
             return None
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_key}"
         headers = {"Content-Type": "application/json"}
         
+        is_recall = is_conversation_recall_query(query)
+        packed_summary = self._pack_summary(conversation_summary, BUDGET_SUMMARY)
+        system_content = SYSTEM_PROMPT
+        if packed_summary:
+            system_content += f"\n\nEarlier Conversation History (Prior to Recent Turns):\n{packed_summary}"
+
+        if is_recall:
+            system_content += (
+                "\n\n[CONVERSATION RECALL MODE]\n"
+                "The user is asking about our previous conversation turns, questions, or topics.\n"
+                "- Review the chronological conversation messages in this dialogue and any earlier history above.\n"
+                "- Answer directly with the exact question(s), topics, or statements from the conversation history.\n"
+                "- Do NOT invent, assume, or replace an earlier question with a different question.\n"
+                "- Do NOT use external portfolio knowledge records to answer what happened in this chat."
+            )
+        elif context:
+            system_content += f"\n\nContext Information from Arunkumar's Official Records (Source of Truth):\n{context}"
+
         contents = [{
             "role": "user",
-            "parts": [{"text": f"{SYSTEM_PROMPT}\n\nContext Information from Arunkumar's Records:\n{context}"}]
+            "parts": [{"text": system_content}]
         }, {
             "role": "model",
-            "parts": [{"text": "Understood! I will answer accurately as Arunkumar K R using your official records."}]
+            "parts": [{"text": "Understood! I will answer accurately as Arunkumar K R using your official records and conversation context."}]
         }]
         
-        if history:
-            for turn in history[-6:]:
-                role = "user" if turn.get("role") in ["user", "human"] else "model"
-                content = (turn.get("content") or "").strip()
-                if content:
-                    if role == "model" and len(content) > 500:
-                        content = content[:500] + "..."
-                    contents.append({"role": role, "parts": [{"text": content}]})
+        # 2. Layer B: Recent conversation messages (latest 4 complete turns, max 900 tokens)
+        packed_history = self._pack_recent_history(history, BUDGET_HISTORY)
+        for turn in packed_history:
+            role = "user" if turn.get("role") in ["user", "human"] else "model"
+            content = (turn.get("content") or "").strip()
+            if content:
+                contents.append({"role": role, "parts": [{"text": content}]})
 
+        # 3. Priority #1: Current user question
         contents.append({
             "role": "user",
-            "parts": [{"text": f"User Question: {query}"}]
+            "parts": [{"text": query}]
         })
 
         payload = {
             "contents": contents,
             "generationConfig": {
-                "temperature": 0.3,
-                "maxOutputTokens": 1024
+                "temperature": 0.2,
+                "maxOutputTokens": 400
             }
         }
         try:

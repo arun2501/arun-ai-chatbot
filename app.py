@@ -38,11 +38,12 @@ def embed_view():
 
 @app.route("/predict", methods=["POST"])
 def predict():
-    """Process user message through RAG retrieval and dual-engine synthesizer."""
+    """Process user message through RAG retrieval and dual-engine synthesizer with memory management."""
     try:
         data = request.get_json(silent=True) or {}
-        text = data.get("message", "").strip()
-        history = data.get("history", [])
+        text = (data.get("message") or "").strip()
+        conversation_summary = (data.get("conversation_summary") or "").strip()
+        raw_history = data.get("history", [])
         groq_key = data.get("groq_key")
         gemini_key = data.get("gemini_key")
 
@@ -54,7 +55,40 @@ def predict():
                 "suggested_chips": ["🚀 Top Projects", "💼 Work Experience", "🎓 Education & CGPA", "📞 Contact & Hire"]
             })
 
-        result = get_detailed_response(text, groq_key=groq_key, gemini_key=gemini_key, history=history)
+        # Sanitize and validate conversation_summary (capped for budget safety)
+        if len(conversation_summary) > 2000:
+            conversation_summary = conversation_summary[:2000]
+
+        # Sanitize and validate history structure
+        sanitized_history = []
+        if isinstance(raw_history, list):
+            for item in raw_history:
+                if isinstance(item, dict):
+                    role = item.get("role", "")
+                    content = item.get("content", "")
+                    if role in ["user", "assistant", "model", "human"] and isinstance(content, str):
+                        sanitized_history.append({
+                            "role": "user" if role in ["user", "human"] else "assistant",
+                            "content": content[:1200]
+                        })
+
+        # If incoming history exceeds 8 messages (4 turns) and no summary was supplied, compact older turns
+        if len(sanitized_history) > 8 and not conversation_summary:
+            evicted = sanitized_history[:-8]
+            user_questions = [t["content"][:80] for t in evicted if t["role"] == "user"]
+            if user_questions:
+                conversation_summary = f"Earlier questions discussed: {'; '.join(user_questions[:4])}."
+            sanitized_history = sanitized_history[-8:]
+        else:
+            sanitized_history = sanitized_history[-8:]
+
+        result = get_detailed_response(
+            text, 
+            groq_key=groq_key, 
+            gemini_key=gemini_key, 
+            history=sanitized_history, 
+            conversation_summary=conversation_summary
+        )
         return jsonify(result)
     except Exception as e:
         print(f"[app.py] Error in /predict: {e}")

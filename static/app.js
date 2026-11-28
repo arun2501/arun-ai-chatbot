@@ -24,6 +24,8 @@ class ArunAIChat {
         this.recognition = null;
         this.isRecording = false;
         this.history = this.loadHistory();
+        this.conversationSummary = this.loadSummary();
+        this.lastCompactedTurn = parseInt(sessionStorage.getItem('arun_last_compacted_turn') || '0', 10);
 
         this.init();
     }
@@ -39,9 +41,131 @@ class ArunAIChat {
 
     saveHistory() {
         try {
-            const trimmed = this.history.slice(-16);
-            sessionStorage.setItem('arun_chat_history', JSON.stringify(trimmed));
+            // Preserve full visible conversation for UI and refresh (capped at 200 items for storage safety)
+            const preserved = this.history.length > 200 ? this.history.slice(-200) : this.history;
+            sessionStorage.setItem('arun_chat_history', JSON.stringify(preserved));
         } catch (e) {}
+    }
+
+    loadSummary() {
+        try {
+            return sessionStorage.getItem('arun_chat_summary') || '';
+        } catch (e) {
+            return '';
+        }
+    }
+
+    saveSummary() {
+        try {
+            sessionStorage.setItem('arun_chat_summary', this.conversationSummary || '');
+        } catch (e) {}
+    }
+
+    getCompleteTurns() {
+        // A complete turn consists of one user message and the corresponding assistant response
+        const turns = [];
+        let currentUserMsg = null;
+        for (const msg of this.history) {
+            if (msg.role === 'user') {
+                currentUserMsg = msg;
+            } else if (msg.role === 'assistant' && currentUserMsg) {
+                turns.push({
+                    user: currentUserMsg,
+                    assistant: msg
+                });
+                currentUserMsg = null;
+            }
+        }
+        return turns;
+    }
+
+    getRecentTurns(maxTurns = 4) {
+        // Layer B: Keep only the latest 4 complete turns as actual messages in chronological order
+        const completeTurns = this.getCompleteTurns();
+        const recent = completeTurns.slice(-maxTurns);
+        const flattened = [];
+        for (const turn of recent) {
+            flattened.push({ role: 'user', content: turn.user.content });
+            flattened.push({ role: 'assistant', content: turn.assistant.content });
+        }
+        return flattened;
+    }
+
+    compactOlderTurns(evictedTurns) {
+        // Layer A: Compact older conversation turns into a factual summary without any LLM calls
+        if (!evictedTurns || evictedTurns.length === 0) return;
+
+        let summaryParts = [];
+        if (this.conversationSummary) {
+            summaryParts.push(this.conversationSummary);
+        } else {
+            // Record original first question asked by the user
+            const firstTurn = evictedTurns[0];
+            if (firstTurn && firstTurn.user && firstTurn.user.content) {
+                const firstQ = firstTurn.user.content.trim().slice(0, 120);
+                summaryParts.push(`Earlier, the user first asked about: "${firstQ}".`);
+            }
+        }
+
+        const entityCatalog = [
+            { name: "Smart e-PDS (Ration System)", regex: /\b(epds|ration|pds|public distribution)\b/i },
+            { name: "IoT Pulse Nebulizer (APN)", regex: /\b(nebulizer|apn|pulse|asthma|isti)\b/i },
+            { name: "Elysium Technologies Internship (Asset Management)", regex: /\b(elysium|asset management|asset)\b/i },
+            { name: "Reccsar Internship", regex: /\b(reccsar)\b/i },
+            { name: "Fruit Health Analysis (MMCNN)", regex: /\b(fruit|mmcnn|spectral)\b/i },
+            { name: "Education & CGPA (Velammal College)", regex: /\b(college|btech|cgpa|velammal|vcet|10th|12th|sslc|hsc)\b/i },
+            { name: "IEEE Research Publications", regex: /\b(ieee|paper|papers|publication|xplore)\b/i },
+            { name: "Technical Skills (Java/Spring/React)", regex: /\b(skill|skills|java|spring|react|python)\b/i },
+            { name: "Contact & Resume", regex: /\b(contact|hire|email|phone|resume|cv)\b/i }
+        ];
+
+        for (const turn of evictedTurns) {
+            const uText = (turn.user && turn.user.content) ? turn.user.content.trim() : "";
+            const aText = (turn.assistant && turn.assistant.content) ? turn.assistant.content.trim() : "";
+            const combined = `${uText} ${aText}`;
+
+            const foundEntities = entityCatalog
+                .filter(e => e.regex.test(combined))
+                .map(e => e.name);
+
+            const uShort = uText.length > 80 ? uText.slice(0, 77) + "..." : uText;
+            if (foundEntities.length > 0) {
+                const entityList = foundEntities.join(", ");
+                summaryParts.push(`Discussed ${entityList} (User asked: "${uShort}").`);
+            } else if (uShort) {
+                summaryParts.push(`User asked: "${uShort}".`);
+            }
+        }
+
+        // Cap conversation summary at maximum 300 tokens (~1200 characters)
+        let joined = summaryParts.join(" ");
+        if (joined.length > 1200) {
+            const head = joined.slice(0, 400);
+            const tail = joined.slice(-700);
+            joined = `${head} ... ${tail}`;
+        }
+
+        this.conversationSummary = joined;
+        this.saveSummary();
+    }
+
+    clearChat() {
+        this.history = [];
+        this.conversationSummary = '';
+        this.lastCompactedTurn = 0;
+        try {
+            sessionStorage.removeItem('arun_chat_history');
+            sessionStorage.removeItem('arun_chat_summary');
+            sessionStorage.removeItem('arun_last_compacted_turn');
+        } catch (e) {}
+
+        if (this.chatMessages) {
+            this.chatMessages.innerHTML = '';
+            if (this.welcomeHero) {
+                this.welcomeHero.style.display = 'block';
+                this.chatMessages.appendChild(this.welcomeHero);
+            }
+        }
     }
 
     restoreHistory() {
@@ -145,15 +269,26 @@ class ArunAIChat {
         this.userInput.value = '';
         this.userInput.style.height = '';
 
-        // Save to multi-turn session history
+        // Check if compaction is needed on older turns before adding this new user turn
+        const priorTurns = this.getCompleteTurns();
+        if (priorTurns.length > 4) {
+            const evictUpTo = priorTurns.length - 4;
+            if (evictUpTo > this.lastCompactedTurn) {
+                const evicted = priorTurns.slice(this.lastCompactedTurn, evictUpTo);
+                this.compactOlderTurns(evicted);
+                this.lastCompactedTurn = evictUpTo;
+                try {
+                    sessionStorage.setItem('arun_last_compacted_turn', this.lastCompactedTurn.toString());
+                } catch (e) {}
+            }
+        }
+
+        // Layer B: Extract recent conversation (latest 4 complete turns)
+        const recentHistory = this.getRecentTurns(4);
+
+        // Save current user message to full visible history
         this.history.push({ role: 'user', content: text });
         this.saveHistory();
-
-        // Extract recent conversational context (last 6 turns before current query)
-        const historyContext = this.history.slice(0, -1).slice(-6).map(item => ({
-            role: item.role,
-            content: item.content
-        }));
 
         // Show typing indicator
         this.showTyping(true);
@@ -167,7 +302,8 @@ class ArunAIChat {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 message: text,
-                history: historyContext
+                conversation_summary: this.conversationSummary,
+                history: recentHistory
             })
         })
         .then(res => {
@@ -187,6 +323,21 @@ class ArunAIChat {
                 suggested_chips: data.suggested_chips
             });
             this.saveHistory();
+
+            // Check if completing this turn triggered need for compaction
+            const updatedCompleteTurns = this.getCompleteTurns();
+            if (updatedCompleteTurns.length > 4) {
+                const evictUpTo = updatedCompleteTurns.length - 4;
+                if (evictUpTo > this.lastCompactedTurn) {
+                    const evicted = updatedCompleteTurns.slice(this.lastCompactedTurn, evictUpTo);
+                    this.compactOlderTurns(evicted);
+                    this.lastCompactedTurn = evictUpTo;
+                    try {
+                        sessionStorage.setItem('arun_last_compacted_turn', this.lastCompactedTurn.toString());
+                    } catch (e) {}
+                }
+            }
+
             this.scrollToBottom();
         })
         .catch(err => {
@@ -394,7 +545,7 @@ class ArunAIChat {
 
 // Initialize on DOM load
 document.addEventListener('DOMContentLoaded', () => {
-    new ArunAIChat();
+    window.arunChat = new ArunAIChat();
     // Notify host portfolio iframe that chatbot UI has fully loaded
     try {
         window.parent.postMessage({ type: 'CHATBOT_READY' }, '*');

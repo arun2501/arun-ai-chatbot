@@ -619,66 +619,146 @@ class RAGEngine:
         except Exception as e:
             print(f"[RAGEngine] Warning: could not parse live_portfolio.json: {e}")
 
-    def expand_query_with_history(self, query: str, history: List[Dict[str, str]] = None) -> str:
+    def expand_query_with_history(self, query: str, history: List[Dict[str, str]] = None, conversation_summary: str = "") -> str:
         """
         Context-Aware Query Rewriter for multi-turn conversations.
-        If the user asks an anaphoric or follow-up question (e.g. 'tell me the uniqueness of this',
-        'how does it work', 'what is the cost', 'why did you build that'), this method
-        resolves 'this'/'it'/'that' from recent conversation history so RAG retrieval is exact.
+        Resolves follow-ups, anaphoric references ('this'/'it'/'that'), topic switches,
+        first-question inquiries, and comparisons using:
+          - Layer A: Conversation Summary
+          - Layer B: Recent Conversation History (latest turns)
+        Explicit references in the user's latest question ALWAYS take top priority over past history.
         """
-        if not history:
-            return query
+        if not query:
+            return ""
 
         q_lower = query.lower().strip()
+        history = history or []
+        conversation_summary = conversation_summary or ""
+
+        # 1. Check for first-question recall queries (e.g. "what did I ask you first?", "what was my first question?")
+        if re.search(r'\b(what did i ask|first question|what was my first question|what i asked you first|ask you first)\b', q_lower):
+            first_q = ""
+            m = re.search(r'first asked(?:\s+about)?:\s*["\']?([^"\'.\n]+)', conversation_summary, re.IGNORECASE)
+            if m:
+                first_q = m.group(1).strip()
+            elif history:
+                for turn in history:
+                    if turn.get("role") in ["user", "human"]:
+                        first_q = turn.get("content", "").strip()
+                        break
+            if first_q:
+                return f"{query} (Original first question: {first_q})"
+            return query
+
+        # 2. Check for comparative queries (e.g. "compare both", "difference between those two", "what about the other project")
+        if re.search(r'\b(compare both|compare the two|difference between (?:those|the) two|what about the other project|comparison between)\b', q_lower):
+            combined_text = " ".join((t.get("content") or "").lower() for t in history) + " " + conversation_summary.lower()
+            detected_entities = []
+            if "epds" in combined_text or "ration" in combined_text or "smart e-pds" in combined_text:
+                detected_entities.append("epds smart_epds ration system")
+            if "nebulizer" in combined_text or "apn" in combined_text or "pulse" in combined_text:
+                detected_entities.append("nebulizer apn pulse healthcare")
+            if "elysium" in combined_text or "asset" in combined_text:
+                detected_entities.append("elysium asset management system")
+            if "fruit" in combined_text or "mmcnn" in combined_text:
+                detected_entities.append("fruit health mmcnn agriculture")
+            if len(detected_entities) >= 2:
+                return f"{query} ({' and '.join(detected_entities[:2])})"
+
+        # 3. Check for EXPLICIT entity mentions in the current user query itself!
+        # Explicit references in current question MUST take absolute priority over older history.
+        explicit_entity = None
+        if re.search(r'\b(epds|ration|pds|public distribution)\b', q_lower):
+            explicit_entity = "epds smart_epds ration system"
+        elif re.search(r'\b(nebulizer|apn|pulse nebulizer|asthma)\b', q_lower):
+            explicit_entity = "nebulizer apn pulse healthcare"
+        elif re.search(r'\b(elysium|asset management)\b', q_lower):
+            explicit_entity = "elysium asset management system"
+        elif re.search(r'\b(reccsar)\b', q_lower):
+            explicit_entity = "reccsar web development internship"
+        elif re.search(r'\b(fruit|mmcnn|spectral)\b', q_lower):
+            explicit_entity = "fruit health mmcnn agriculture"
+        elif re.search(r'\b(cgpa|college|velammal|btech|degree)\b', q_lower):
+            explicit_entity = "college btech cgpa velammal"
+        elif re.search(r'\b(10th|sslc)\b', q_lower):
+            explicit_entity = "10th sslc school"
+        elif re.search(r'\b(12th|hsc)\b', q_lower):
+            explicit_entity = "12th hsc school"
+        elif re.search(r'\b(ieee|paper|papers|publication)\b', q_lower):
+            explicit_entity = "ieee publication research papers"
+
+        # If user explicitly specifies a project in their query (e.g. "Coming back to the ration system..."),
+        # lock in that explicit entity and do not let previous turns hijack it!
+        if explicit_entity:
+            if any(w in q_lower for w in ["coming back", "tell me", "uniqueness", "what about", "how does", "why did", "authentication", "features"]):
+                return f"{query} ({explicit_entity})"
+            return query
+
+        # 4. If no explicit entity, check for follow-up triggers and resolve from history/summary
         follow_up_triggers = [
             r'\bthis\b', r'\bit\b', r'\bthat\b', r'\bthese\b', r'\bthose\b', r'\bthem\b',
             r'\bunique\b', r'\buniqueness\b', r'\bspecial\b', r'\badvantage\b',
             r'\bhow does it work\b', r'\bexplain more\b', r'\btell more\b',
             r'\bwhat about it\b', r'\barchitecture\b', r'\bmethodology\b',
-            r'\btech stack used\b', r'\bfeatures\b', r'\bcost\b', r'\baward\b'
+            r'\btech stack used\b', r'\bfeatures\b', r'\bcost\b', r'\baward\b',
+            r'\bwhy did i choose that\b', r'\bwhy did you build that\b', r'\btechnologies did i use\b'
         ]
 
         is_follow_up = any(re.search(pat, q_lower) for pat in follow_up_triggers)
         if not is_follow_up and len(query.split()) > 10:
             return query
 
-        # Search recent user messages and assistant responses for the active subject
-        entity_keywords = []
+        # Search recent user messages and assistant responses first (Layer B)
+        resolved_entity = None
         for turn in reversed(history[-4:]):
             text = (turn.get("content") or "").lower()
             if "epds" in text or "ration" in text or "public distribution" in text:
-                entity_keywords.append("epds smart_epds ration system")
+                resolved_entity = "epds smart_epds ration system"
                 break
             elif "nebulizer" in text or "apn" in text or "pulse" in text or "asthma" in text:
-                entity_keywords.append("nebulizer apn pulse healthcare")
+                resolved_entity = "nebulizer apn pulse healthcare"
                 break
             elif "elysium" in text or "asset" in text:
-                entity_keywords.append("elysium asset management system")
+                resolved_entity = "elysium asset management system"
                 break
             elif "reccsar" in text:
-                entity_keywords.append("reccsar web development internship")
+                resolved_entity = "reccsar web development internship"
                 break
             elif "fruit" in text or "mmcnn" in text or "spectral" in text:
-                entity_keywords.append("fruit health mmcnn agriculture")
+                resolved_entity = "fruit health mmcnn agriculture"
                 break
             elif "cgpa" in text or "college" in text or "velammal" in text or "education" in text or "btech" in text:
-                entity_keywords.append("college btech cgpa velammal")
+                resolved_entity = "college btech cgpa velammal"
                 break
             elif "10th" in text or "sslc" in text:
-                entity_keywords.append("10th sslc school")
+                resolved_entity = "10th sslc school"
                 break
             elif "12th" in text or "hsc" in text:
-                entity_keywords.append("12th hsc school")
+                resolved_entity = "12th hsc school"
                 break
             elif "paper" in text or "ieee" in text or "publication" in text or "research" in text:
-                entity_keywords.append("ieee publication research papers")
+                resolved_entity = "ieee publication research papers"
                 break
             elif "skill" in text or "skills" in text or "java" in text or "react" in text or "spring" in text:
-                entity_keywords.append("technical skills java spring react")
+                resolved_entity = "technical skills java spring react"
                 break
 
-        if entity_keywords:
-            return f"{query} ({' '.join(entity_keywords)})"
+        # If not resolved from recent history, search conversation summary (Layer A)
+        if not resolved_entity and conversation_summary:
+            s_lower = conversation_summary.lower()
+            if "smart e-pds" in s_lower or "ration" in s_lower or "epds" in s_lower:
+                resolved_entity = "epds smart_epds ration system"
+            elif "nebulizer" in s_lower or "apn" in s_lower:
+                resolved_entity = "nebulizer apn pulse healthcare"
+            elif "elysium" in s_lower or "asset management" in s_lower:
+                resolved_entity = "elysium asset management system"
+            elif "reccsar" in s_lower:
+                resolved_entity = "reccsar web development internship"
+            elif "fruit" in s_lower or "mmcnn" in s_lower:
+                resolved_entity = "fruit health mmcnn agriculture"
+
+        if resolved_entity:
+            return f"{query} ({resolved_entity})"
 
         # Fallback: append the text of the last user turn if short
         for turn in reversed(history[-2:]):
@@ -862,9 +942,11 @@ class RAGEngine:
             default_chunks = [c for c in self.chunks if c.chunk_id in ["profile_bio", "skill_backend_development", "profile_contact"]]
             return [(c, 1.0) for c in default_chunks[:top_k]]
 
-        # Sort by score descending
+        # Sort by score descending and filter low-scoring or negative chunks (Layer C)
         sorted_indices = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-        top_results = [(self.chunks[idx], score) for idx, score in sorted_indices[:top_k]]
+        positive_indices = [item for item in sorted_indices if item[1] > 0.0]
+        selected_indices = positive_indices if positive_indices else sorted_indices
+        top_results = [(self.chunks[idx], score) for idx, score in selected_indices[:top_k]]
         return top_results
 
     def reindex(self) -> Dict[str, Any]:

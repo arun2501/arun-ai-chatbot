@@ -20,9 +20,12 @@ bot_name = "Arun AI"
 rag_engine = RAGEngine()
 synthesizer = ResponseSynthesizer()
 
-def get_detailed_response(msg: str, groq_key: str = None, gemini_key: str = None, history: list = None) -> dict:
+def get_detailed_response(msg: str, groq_key: str = None, gemini_key: str = None, history: list = None, conversation_summary: str = None) -> dict:
     """
-    Primary interface for RAG chat with multi-turn conversation memory.
+    Primary interface for RAG chat with Three-Layer Context Memory.
+      - Layer A: Conversation Summary
+      - Layer B: Recent Conversation (latest 4 complete turns)
+      - Layer C: Retrieved RAG Context
     Returns:
         dict: {
             'answer': str,
@@ -43,14 +46,23 @@ def get_detailed_response(msg: str, groq_key: str = None, gemini_key: str = None
     if groq_key or gemini_key:
         synthesizer.update_keys(groq_key=groq_key, gemini_key=gemini_key)
 
-    # 1. Expand query using recent conversation history to resolve anaphoric references ('this', 'it', etc.)
-    expanded_query = rag_engine.expand_query_with_history(msg, history=history or [])
+    # 1. Expand query using Layer A (Summary) + Layer B (Recent History)
+    expanded_query = rag_engine.expand_query_with_history(
+        msg, 
+        history=history or [], 
+        conversation_summary=conversation_summary or ""
+    )
 
-    # 2. Retrieve top-scoring semantic chunks
+    # 2. Retrieve top-scoring semantic chunks (Layer C)
     retrieved_chunks = rag_engine.retrieve(expanded_query, top_k=4)
 
-    # 3. Synthesize multi-angle response with conversation history context
-    result = synthesizer.synthesize(msg, retrieved_chunks, history=history or [])
+    # 3. Synthesize multi-angle response with Three-Layer Context System and token budgeting
+    result = synthesizer.synthesize(
+        msg, 
+        retrieved_chunks, 
+        history=history or [], 
+        conversation_summary=conversation_summary or ""
+    )
     return result
 
 def get_response(msg: str) -> str:
