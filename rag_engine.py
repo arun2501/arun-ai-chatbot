@@ -619,6 +619,76 @@ class RAGEngine:
         except Exception as e:
             print(f"[RAGEngine] Warning: could not parse live_portfolio.json: {e}")
 
+    def expand_query_with_history(self, query: str, history: List[Dict[str, str]] = None) -> str:
+        """
+        Context-Aware Query Rewriter for multi-turn conversations.
+        If the user asks an anaphoric or follow-up question (e.g. 'tell me the uniqueness of this',
+        'how does it work', 'what is the cost', 'why did you build that'), this method
+        resolves 'this'/'it'/'that' from recent conversation history so RAG retrieval is exact.
+        """
+        if not history:
+            return query
+
+        q_lower = query.lower().strip()
+        follow_up_triggers = [
+            r'\bthis\b', r'\bit\b', r'\bthat\b', r'\bthese\b', r'\bthose\b', r'\bthem\b',
+            r'\bunique\b', r'\buniqueness\b', r'\bspecial\b', r'\badvantage\b',
+            r'\bhow does it work\b', r'\bexplain more\b', r'\btell more\b',
+            r'\bwhat about it\b', r'\barchitecture\b', r'\bmethodology\b',
+            r'\btech stack used\b', r'\bfeatures\b', r'\bcost\b', r'\baward\b'
+        ]
+
+        is_follow_up = any(re.search(pat, q_lower) for pat in follow_up_triggers)
+        if not is_follow_up and len(query.split()) > 10:
+            return query
+
+        # Search recent user messages and assistant responses for the active subject
+        entity_keywords = []
+        for turn in reversed(history[-4:]):
+            text = (turn.get("content") or "").lower()
+            if "epds" in text or "ration" in text or "public distribution" in text:
+                entity_keywords.append("epds smart_epds ration system")
+                break
+            elif "nebulizer" in text or "apn" in text or "pulse" in text or "asthma" in text:
+                entity_keywords.append("nebulizer apn pulse healthcare")
+                break
+            elif "elysium" in text or "asset" in text:
+                entity_keywords.append("elysium asset management system")
+                break
+            elif "reccsar" in text:
+                entity_keywords.append("reccsar web development internship")
+                break
+            elif "fruit" in text or "mmcnn" in text or "spectral" in text:
+                entity_keywords.append("fruit health mmcnn agriculture")
+                break
+            elif "cgpa" in text or "college" in text or "velammal" in text or "education" in text or "btech" in text:
+                entity_keywords.append("college btech cgpa velammal")
+                break
+            elif "10th" in text or "sslc" in text:
+                entity_keywords.append("10th sslc school")
+                break
+            elif "12th" in text or "hsc" in text:
+                entity_keywords.append("12th hsc school")
+                break
+            elif "paper" in text or "ieee" in text or "publication" in text or "research" in text:
+                entity_keywords.append("ieee publication research papers")
+                break
+            elif "skill" in text or "skills" in text or "java" in text or "react" in text or "spring" in text:
+                entity_keywords.append("technical skills java spring react")
+                break
+
+        if entity_keywords:
+            return f"{query} ({' '.join(entity_keywords)})"
+
+        # Fallback: append the text of the last user turn if short
+        for turn in reversed(history[-2:]):
+            if turn.get("role") in ["user", "human"]:
+                last_q = turn.get("content", "").strip()
+                if last_q and len(last_q) < 120:
+                    return f"{query} (Context: {last_q})"
+
+        return query
+
     def retrieve(self, query: str, top_k: int = 4) -> List[Tuple[Chunk, float]]:
         """Retrieve most relevant knowledge chunks using hybrid BM25 + exact entity matching."""
         if not self.chunks:

@@ -23,13 +23,52 @@ class ArunAIChat {
 
         this.recognition = null;
         this.isRecording = false;
+        this.history = this.loadHistory();
 
         this.init();
+    }
+
+    loadHistory() {
+        try {
+            const raw = sessionStorage.getItem('arun_chat_history');
+            return raw ? JSON.parse(raw) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    saveHistory() {
+        try {
+            const trimmed = this.history.slice(-16);
+            sessionStorage.setItem('arun_chat_history', JSON.stringify(trimmed));
+        } catch (e) {}
+    }
+
+    restoreHistory() {
+        if (this.history && this.history.length > 0) {
+            if (this.welcomeHero) {
+                this.welcomeHero.style.display = 'none';
+            }
+            this.history.forEach(item => {
+                if (item.role === 'user') {
+                    this.appendUserMessage(item.content);
+                } else if (item.role === 'assistant') {
+                    this.appendBotMessage({
+                        answer: item.content,
+                        engine: item.engine,
+                        sources: item.sources,
+                        suggested_chips: item.suggested_chips
+                    });
+                }
+            });
+            this.scrollToBottom();
+        }
     }
 
     init() {
         this.setupEventListeners();
         this.setupSpeechRecognition();
+        this.restoreHistory();
 
         // Auto focus input on desktop only (prevents unwanted mobile keyboard pop-up)
         if (this.userInput && window.innerWidth > 640) {
@@ -106,6 +145,16 @@ class ArunAIChat {
         this.userInput.value = '';
         this.userInput.style.height = '';
 
+        // Save to multi-turn session history
+        this.history.push({ role: 'user', content: text });
+        this.saveHistory();
+
+        // Extract recent conversational context (last 6 turns before current query)
+        const historyContext = this.history.slice(0, -1).slice(-6).map(item => ({
+            role: item.role,
+            content: item.content
+        }));
+
         // Show typing indicator
         this.showTyping(true);
         this.scrollToBottom();
@@ -116,7 +165,10 @@ class ArunAIChat {
         fetch(predictUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: text })
+            body: JSON.stringify({
+                message: text,
+                history: historyContext
+            })
         })
         .then(res => {
             if (!res.ok) throw new Error(`HTTP error ${res.status}`);
@@ -125,6 +177,16 @@ class ArunAIChat {
         .then(data => {
             this.showTyping(false);
             this.appendBotMessage(data);
+
+            // Record assistant answer in session history for multi-turn follow-ups
+            this.history.push({
+                role: 'assistant',
+                content: data.answer || '',
+                engine: data.engine,
+                sources: data.sources,
+                suggested_chips: data.suggested_chips
+            });
+            this.saveHistory();
             this.scrollToBottom();
         })
         .catch(err => {

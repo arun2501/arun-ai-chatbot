@@ -42,6 +42,9 @@ def predict():
     try:
         data = request.get_json(silent=True) or {}
         text = data.get("message", "").strip()
+        history = data.get("history", [])
+        groq_key = data.get("groq_key")
+        gemini_key = data.get("gemini_key")
 
         if not text:
             return jsonify({
@@ -51,7 +54,7 @@ def predict():
                 "suggested_chips": ["🚀 Top Projects", "💼 Work Experience", "🎓 Education & CGPA", "📞 Contact & Hire"]
             })
 
-        result = get_detailed_response(text)
+        result = get_detailed_response(text, groq_key=groq_key, gemini_key=gemini_key, history=history)
         return jsonify(result)
     except Exception as e:
         print(f"[app.py] Error in /predict: {e}")

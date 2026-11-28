@@ -20,9 +20,9 @@ bot_name = "Arun AI"
 rag_engine = RAGEngine()
 synthesizer = ResponseSynthesizer()
 
-def get_detailed_response(msg: str, groq_key: str = None, gemini_key: str = None) -> dict:
+def get_detailed_response(msg: str, groq_key: str = None, gemini_key: str = None, history: list = None) -> dict:
     """
-    Primary interface for RAG chat.
+    Primary interface for RAG chat with multi-turn conversation memory.
     Returns:
         dict: {
             'answer': str,
@@ -43,11 +43,14 @@ def get_detailed_response(msg: str, groq_key: str = None, gemini_key: str = None
     if groq_key or gemini_key:
         synthesizer.update_keys(groq_key=groq_key, gemini_key=gemini_key)
 
-    # 1. Retrieve top-scoring semantic chunks
-    retrieved_chunks = rag_engine.retrieve(msg, top_k=4)
+    # 1. Expand query using recent conversation history to resolve anaphoric references ('this', 'it', etc.)
+    expanded_query = rag_engine.expand_query_with_history(msg, history=history or [])
 
-    # 2. Synthesize multi-angle response
-    result = synthesizer.synthesize(msg, retrieved_chunks)
+    # 2. Retrieve top-scoring semantic chunks
+    retrieved_chunks = rag_engine.retrieve(expanded_query, top_k=4)
+
+    # 3. Synthesize multi-angle response with conversation history context
+    result = synthesizer.synthesize(msg, retrieved_chunks, history=history or [])
     return result
 
 def get_response(msg: str) -> str:

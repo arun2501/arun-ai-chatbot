@@ -73,8 +73,8 @@ class ResponseSynthesizer:
             self.gemini_key = gemini_key.strip()
             os.environ["GEMINI_API_KEY"] = self.gemini_key
 
-    def synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]]) -> Dict[str, Any]:
-        """Generate response using Free LLM (if configured) or Local Intelligent Synthesizer."""
+    def synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]], history: List[Dict[str, str]] = None) -> Dict[str, Any]:
+        """Generate response using Free LLM (if configured) or Local Intelligent Synthesizer with multi-turn conversation history."""
         context_text = self._build_context_text(retrieved_chunks)
         suggested_chips = self._generate_suggested_chips(query, retrieved_chunks)
 
@@ -82,7 +82,7 @@ class ResponseSynthesizer:
         groq_api_key = self.groq_key or os.environ.get("GROQ_API_KEY", "").strip()
         if groq_api_key:
             self.groq_key = groq_api_key
-            llm_resp = self._call_groq(query, context_text)
+            llm_resp = self._call_groq(query, context_text, history=history)
             if llm_resp:
                 return {
                     "answer": llm_resp,
@@ -93,7 +93,7 @@ class ResponseSynthesizer:
 
         # 2. Try Free Google Gemini API (Gemini 2.0 / 1.5 Flash Free Tier)
         if self.gemini_key:
-            gemini_resp = self._call_gemini(query, context_text)
+            gemini_resp = self._call_gemini(query, context_text, history=history)
             if gemini_resp:
                 return {
                     "answer": gemini_resp,
@@ -113,7 +113,7 @@ class ResponseSynthesizer:
             }
 
         # 4. Built-in Local RAG Synthesizer (Works 100% offline with zero keys!)
-        local_resp = self._local_synthesize(query, retrieved_chunks)
+        local_resp = self._local_synthesize(query, retrieved_chunks, history=history)
         return {
             "answer": local_resp,
             "engine": "Local Neural RAG Synthesizer (Zero API Keys Required)",
@@ -129,10 +129,48 @@ class ResponseSynthesizer:
                 ctx_parts.append(f"Direct Links: {json.dumps(chunk.links)}")
         return "\n\n".join(ctx_parts)
 
-    def _local_synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]]) -> str:
+    def _local_synthesize(self, query: str, retrieved_chunks: List[Tuple[Chunk, float]], history: List[Dict[str, str]] = None) -> str:
         """High quality, comprehensive local response generator when no API key is set."""
         q_clean = clean_and_normalize(query).lower().strip()
         q_lower = query.lower().strip()
+
+        # Multi-turn Follow-up: Handle Uniqueness / Special Features of Previous Subject
+        if re.search(r'\b(unique|uniqueness|special|difference|advantage|advantages|how does it work|features)\b', q_lower):
+            top_chunk_id = retrieved_chunks[0][0].chunk_id if retrieved_chunks else ""
+            hist_text = " ".join((t.get("content") or "").lower() for t in (history or [])[-4:])
+            
+            if "epds" in top_chunk_id or "epds" in hist_text or "ration" in hist_text:
+                return (
+                    "### 🌟 Uniqueness & Key Innovations of the Smart e-PDS Project\n\n"
+                    "What makes Arunkumar's **ML-based Smart e-Public Distribution System (e-PDS)** truly unique:\n\n"
+                    "1. **Biometric Face Recognition Authentication**:\n"
+                    "   • Eliminates forged ration cards and proxy collections by using real-time CNN facial recognition via OpenCV.\n"
+                    "   • Ensures commodities are dispensed strictly to authenticated beneficiaries, preventing identity theft.\n\n"
+                    "2. **Automated Precision Grain Dispensing**:\n"
+                    "   • Solenoid valve-driven mechanisms accurately measure and dispense exact grain quotas (rice, wheat, sugar), eliminating vendor tampering and measurement fraud.\n\n"
+                    "3. **Queue Crowd-Density Vision Monitoring**:\n"
+                    "   • Computer vision algorithms track queue length at ration shops, preventing overcrowding and notifying beneficiaries of peak and non-peak hours.\n\n"
+                    "4. **Cashless Digital UPI Integration**:\n"
+                    "   • Dynamic UPI QR codes enable instant, direct cashless payments, creating full transaction auditability.\n\n"
+                    "5. **Peer-Reviewed & IEEE Published**:\n"
+                    "   • Published internationally in **IEEE Xplore (Nov 2025)**: 🔗 **[Read on IEEE Xplore](https://ieeexplore.ieee.org/abstract/document/11382690)**."
+                )
+            elif "nebulizer" in top_chunk_id or "apn" in hist_text or "nebulizer" in hist_text or "asthma" in hist_text:
+                return (
+                    "### 🌟 Uniqueness & Key Innovations of the Automated Portable Nebulizer (APN)\n\n"
+                    "What makes Arunkumar's **Automated Portable Nebulization System (APN)** unique and award-winning:\n\n"
+                    "1. **Real-Time Automated Triggering**: Uses integrated pulse oximetry sensors to detect asthma and respiratory distress before the patient loses consciousness, triggering nebulization automatically.\n"
+                    "2. **Compact & Truly Portable**: Replaces heavy, wall-powered hospital nebulizers with a miniaturized, battery-operated piezoelectric mesh atomizer.\n"
+                    "3. **National Level Recognition**: Secured **3rd Place in the National-Level Project Contest (ISTI)** competing against top universities."
+                )
+            elif "asset" in top_chunk_id or "elysium" in hist_text:
+                return (
+                    "### 🌟 Uniqueness of the Enterprise Asset Management System\n\n"
+                    "Developed during Arunkumar's Full Stack Developer internship at **Elysium Technologies**:\n\n"
+                    "1. **Production Spring Boot Microservices**: Engineered with clean modular microservice architecture and Spring Data JPA.\n"
+                    "2. **Role-Based Access Control (RBAC)**: Secure multi-tier authentication for department managers and employees.\n"
+                    "3. **Live Cloud Deployment**: Frontend deployed on **Vercel** and backend on **Render** — [Live Demo](https://asset-frontend-xi.vercel.app/)."
+                )
 
         # Handle Greetings with exact word boundaries (avoid matching 'hire', 'him', 'this')
         if re.search(r'\b(hello|hi|hey|greetings|good morning|good afternoon|good evening|vanakkam)\b', q_lower) or "வணக்கம்" in q_lower:
@@ -557,8 +595,8 @@ class ResponseSynthesizer:
         else:
             return ["🚀 Top Projects", "💼 Work Experience", "🎓 Education & CGPA", "📜 IEEE Papers", "📞 Contact & Hire"]
 
-    def _call_groq(self, query: str, context: str) -> str:
-        """Call Free Groq Cloud API with verified active models."""
+    def _call_groq(self, query: str, context: str, history: List[Dict[str, str]] = None) -> str:
+        """Call Free Groq Cloud API with multi-turn conversation history."""
         if not requests or not self.groq_key:
             return None
         url = "https://api.groq.com/openai/v1/chat/completions"
@@ -570,13 +608,24 @@ class ResponseSynthesizer:
         # Priority list of high-speed active models on Groq
         models_to_try = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
         
+        # Build multi-turn messages array
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT + f"\n\nContext Information from Arunkumar's Official Records:\n{context}"}
+        ]
+        if history:
+            for turn in history[-6:]:
+                role = "user" if turn.get("role") in ["user", "human"] else "assistant"
+                content = (turn.get("content") or "").strip()
+                if content:
+                    if role == "assistant" and len(content) > 500:
+                        content = content[:500] + "..."
+                    messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": f"User Question: {query}"})
+
         for model in models_to_try:
             payload = {
                 "model": model,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Context Information from Arunkumar's Official Records:\n{context}\n\nUser Question: {query}"}
-                ],
+                "messages": messages,
                 "temperature": 0.2,
                 "max_tokens": 800
             }
@@ -594,17 +643,37 @@ class ResponseSynthesizer:
                 print(f"[Synthesizer] Groq API error on model '{model}': {e}")
         return None
 
-    def _call_gemini(self, query: str, context: str) -> str:
-        """Call Free Google Gemini API (Gemini 2.0 / 1.5 Flash Free Tier)."""
+    def _call_gemini(self, query: str, context: str, history: List[Dict[str, str]] = None) -> str:
+        """Call Free Google Gemini API (Gemini 2.0 / 1.5 Flash Free Tier) with multi-turn history."""
         if not requests or not self.gemini_key:
             return None
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_key}"
         headers = {"Content-Type": "application/json"}
-        prompt = f"{SYSTEM_PROMPT}\n\nContext Information from Arunkumar's Records:\n{context}\n\nUser Question: {query}"
+        
+        contents = [{
+            "role": "user",
+            "parts": [{"text": f"{SYSTEM_PROMPT}\n\nContext Information from Arunkumar's Records:\n{context}"}]
+        }, {
+            "role": "model",
+            "parts": [{"text": "Understood! I will answer accurately as Arunkumar K R using your official records."}]
+        }]
+        
+        if history:
+            for turn in history[-6:]:
+                role = "user" if turn.get("role") in ["user", "human"] else "model"
+                content = (turn.get("content") or "").strip()
+                if content:
+                    if role == "model" and len(content) > 500:
+                        content = content[:500] + "..."
+                    contents.append({"role": role, "parts": [{"text": content}]})
+
+        contents.append({
+            "role": "user",
+            "parts": [{"text": f"User Question: {query}"}]
+        })
+
         payload = {
-            "contents": [{
-                "parts": [{"text": prompt}]
-            }],
+            "contents": contents,
             "generationConfig": {
                 "temperature": 0.3,
                 "maxOutputTokens": 1024
